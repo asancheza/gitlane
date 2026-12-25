@@ -30,6 +30,7 @@ func TestOIDCVerifiesPKCEStateNonceAudienceAndSubjectRole(t *testing.T) {
 	}
 	var issuer, nonce, challenge string
 	badNonce := false
+	badAudience := false
 	unknownSubject := false
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
@@ -60,7 +61,11 @@ func TestOIDCVerifiesPKCEStateNonceAudienceAndSubjectRole(t *testing.T) {
 		if badNonce {
 			value = "wrong-nonce"
 		}
-		claims, err := json.Marshal(map[string]any{"iss": issuer, "aud": "gitlane-client", "sub": subject, "nonce": value, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix()})
+		audience := "gitlane-client"
+		if badAudience {
+			audience = "other-client"
+		}
+		claims, err := json.Marshal(map[string]any{"iss": issuer, "aud": audience, "sub": subject, "nonce": value, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Hour).Unix()})
 		if err != nil {
 			t.Error(err)
 			return
@@ -143,6 +148,71 @@ func TestOIDCVerifiesPKCEStateNonceAudienceAndSubjectRole(t *testing.T) {
 	cookie, state = login()
 	if callback(cookie, state).Code != 403 {
 		t.Fatal("unmapped subject accepted")
+	}
+	unknownSubject = false
+	badAudience = true
+	cookie, state = login()
+	if callback(cookie, state).Code != 401 {
+		t.Fatal("wrong token audience accepted")
+	}
+	badAudience = false
+
+	engine := testEngine(t, &executionFixture{})
+	engine.Config = config
+	handler, err := Handler(context.WithValue(context.Background(), oauth2.HTTPClient, server.Client()), engine, "", fstest.MapFS{"index.html": {Data: []byte("console")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest("GET", "http://127.0.0.1:8080/auth/login", nil))
+	location, err := url.Parse(response.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce = location.Query().Get("nonce")
+	challenge = location.Query().Get("code_challenge")
+	callbackRequest := httptest.NewRequest("GET", "http://127.0.0.1:8080/auth/callback?code=test-code&state="+url.QueryEscape(location.Query().Get("state")), nil)
+	callbackRequest.AddCookie(response.Result().Cookies()[0])
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, callbackRequest)
+	if response.Code != 303 {
+		t.Fatal(response.Code, response.Body.String())
+	}
+	for _, cookie := range response.Result().Cookies() {
+		if cookie.Name == "gitlane_session" {
+			session = cookie
+		}
+	}
+	stateRequest := httptest.NewRequest("GET", "/api/state", nil)
+	stateRequest.AddCookie(session)
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, stateRequest)
+	var stateResponse struct {
+		CSRF string `json:"csrf"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &stateResponse); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != 200 || stateResponse.CSRF == "" {
+		t.Fatal("authenticated state did not return CSRF evidence")
+	}
+	for _, check := range []struct {
+		origin, csrf string
+		status       int
+	}{
+		{"http://127.0.0.1:8080", "", 403},
+		{"https://other.example", stateResponse.CSRF, 403},
+		{"http://127.0.0.1:8080", stateResponse.CSRF, 409},
+	} {
+		request := httptest.NewRequest("POST", "/api/runs", strings.NewReader(`{"projectId":"unknown","action":"plan"}`))
+		request.AddCookie(session)
+		request.Header.Set("Origin", check.origin)
+		request.Header.Set("X-Gitlane-CSRF", check.csrf)
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		if response.Code != check.status {
+			t.Fatalf("cookie origin/CSRF guard: got %d, want %d: %s", response.Code, check.status, response.Body.String())
+		}
 	}
 }
 
