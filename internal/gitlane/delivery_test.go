@@ -322,6 +322,30 @@ func TestProgressiveFailureRestoresAndVerifiesPreviousSnapshot(t *testing.T) {
 	}
 }
 
+func TestCanaryDoesNotOverwriteAChangedStableBaseline(t *testing.T) {
+	fixture := newDeliveryFixture()
+	e := testEngine(t, fixture)
+	initial := finishRun(t, e, DeliveryRequest{ProjectID: "api", Action: "pipeline", Confirmed: true}, operator)
+	if initial.Status != "succeeded" {
+		t.Fatal(initial.Error)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fixture.mu.Lock()
+		fixture.live["apps/deployment/api"]["spec"].(map[string]any)["replicas"] = float64(2)
+		fixture.mu.Unlock()
+		w.WriteHeader(200)
+	}))
+	defer server.Close()
+	e.Config.Projects[0].Progressive = &ProgressiveConfig{CanaryReplicas: 1, Checks: []Check{{Name: "availability", URL: server.URL}}, AutoRollback: true}
+	run := finishRun(t, e, DeliveryRequest{ProjectID: "api", Action: "sync", Confirmed: true}, operator)
+	if run.Status != "failed" || !strings.Contains(run.Error, "stale plan") || run.Rollback != "" {
+		t.Fatalf("changed baseline was not rejected: %+v", run)
+	}
+	if fixture.live["apps/deployment/api"]["spec"].(map[string]any)["replicas"] != float64(2) {
+		t.Fatal("stable deployment was overwritten")
+	}
+}
+
 func TestMetricGatesRejectMissingStaleAndNonFiniteSamples(t *testing.T) {
 	now := time.Now()
 	good := fmt.Sprintf(`{"status":"success","data":{"resultType":"vector","result":[{"value":[%d,"0.01"]}]}}`, now.Unix())

@@ -284,6 +284,12 @@ func progressiveApply(ctx context.Context, runner Runner, p Project, run *Run, l
 	if err := verifyChecks(ctx, p.Progressive.Checks, p.Namespace, canaries[0]["metadata"].(map[string]any)["name"].(string), service, run.ID, log); err != nil {
 		return err
 	}
+	if time.Since(run.Plan.CreatedAt) > 30*time.Minute {
+		return fmt.Errorf("reviewed plan expired during canary verification")
+	}
+	if err := checkBaseline(ctx, runner, p, run.Plan); err != nil {
+		return err
+	}
 	if err := log("Canary gates passed; applying the stable workload\n"); err != nil {
 		return err
 	}
