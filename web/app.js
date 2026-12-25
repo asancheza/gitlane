@@ -149,7 +149,7 @@ function prepare(projectId, action, environment = "", sourceRun = "") {
   const env = targets(project).find(item => item.name === pending.environment);
   $("#confirm-title").textContent = demo ? `Simulate ${action}` : `Start ${action}`;
   const descriptions = {plan: "Generate a semantic diff and server-side dry-run plan without persisting resources.", drift: "Inspect the last successful desired state against the cluster. This does not correct drift.", reconcile: "Correct drift using the last successful desired-state snapshot. Approval policies still apply.", pipeline: "Run CI, build an immutable artifact if configured, then plan and deliver. Protected environments wait for independent approval.", promote: "Reuse the source run's exact digest in the next environment. No rebuild occurs.", apply: "Apply the stored plan only if its live baseline and approval are still valid.", approve: "Approve the exact displayed plan hash. You cannot approve a plan you initiated.", cancel: "Cancel this operation and delete only its owned CI/build Jobs. Already applied resources may remain.", resume: "Resume the pinned operation and attach to existing Jobs. Stale plans fail rather than silently reapply."};
-  $("#confirm-description").textContent = demo ? "This is synthetic only: no cluster, build, promotion or authentication service is contacted." : descriptions[action] ?? "Confirm this operation.";
+  $("#confirm-description").textContent = demo ? "This is synthetic only: no cluster, build, promotion or authentication service is contacted." : action === "reconcile" ? `${descriptions[action]} Configured fields are reclaimed only on resources still owned by this Gitlane project.` : descriptions[action] ?? "Confirm this operation.";
   $("#confirm-target").textContent = `${project.name} / ${pending.environment}\n${project.repository} @ ${project.ref}\nNamespace: ${env?.namespace ?? project.namespace}${sourceRun ? `\nSource run: ${sourceRun}` : ""}`;
   $("#confirm-run").textContent = demo ? "Simulate operation" : `Confirm ${action}`;
   $("#confirm-dialog").showModal();
@@ -211,7 +211,7 @@ function inspect(id, open = true) {
   const phases = ["checkout", "ci", "build", "plan", "approval", "deploy", "verify"];
   $("#inspect-stages").innerHTML = phases.map(phase => `<div class="stage ${run.phase === phase ? "active" : ""}">${esc(phase)}${phase === "ci" && run.action !== "pipeline" || phase === "deploy" && run.action === "plan" ? " (skipped)" : ""}</div>`).join("");
   $("#inspect-resources").innerHTML = run.resources.length ? `<div class="table-wrap"><table><tbody>${run.resources.map(resource => `<tr><td>${esc(resource.kind)}</td><td>${esc(resource.name)}</td><td class="mono">${esc(resource.namespace)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">No resource inventory recorded yet.</p>';
-  $("#inspect-log").textContent = (run.log || "Waiting for execution output...") + (run.error ? `\nERROR: ${run.error}` : "");
+  $("#inspect-log").textContent = (run.forceConflicts ? "RECONCILIATION: configured fields may be reclaimed only on this project's owned resources.\n" : "") + (run.log || "Waiting for execution output...") + (run.error ? `\nERROR: ${run.error}` : "");
   if (open) $("#inspector").showModal();
 }
 document.addEventListener("click", event => {

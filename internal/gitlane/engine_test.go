@@ -197,8 +197,8 @@ func TestBatchPreflightFailurePreventsEveryPersistentApply(t *testing.T) {
 		}
 		return "valid\n", nil
 	})
-	objects := []object{{"kind": "ConfigMap"}, {"kind": "ConfigMap"}}
-	err := applyObjects(context.Background(), runner, testConfig().Projects[0], objects, false, func(string) error { return nil })
+	objects := []object{{"apiVersion": "v1", "kind": "ConfigMap", "metadata": object{"name": "first"}}, {"apiVersion": "v1", "kind": "ConfigMap", "metadata": object{"name": "second"}}}
+	err := applyObjects(context.Background(), runner, testConfig().Projects[0], objects, false, false, func(string) error { return nil })
 	if err == nil || len(calls) != 2 {
 		t.Fatalf("unexpected preflight outcome: %v / %v", err, calls)
 	}

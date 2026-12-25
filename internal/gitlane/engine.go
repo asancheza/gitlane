@@ -138,6 +138,7 @@ func (e *Engine) StartDelivery(parent context.Context, request DeliveryRequest, 
 			run.Revision = source.Revision
 			run.Artifact = source.Artifact
 			run.Phase = "deploy"
+			run.ForceConflicts = source.ForceConflicts
 		case "promote":
 			source, err := e.findRun(request.SourceRun)
 			if err != nil {
@@ -159,6 +160,7 @@ func (e *Engine) StartDelivery(parent context.Context, request DeliveryRequest, 
 			run.Artifact = source.Artifact
 			run.Revision = source.Revision
 		case "reconcile", "drift":
+			run.ForceConflicts = action == "reconcile"
 			source, err := e.latestSuccessful(p.ID, env.Name)
 			if err != nil {
 				return Run{}, err
@@ -414,7 +416,7 @@ func (e *Engine) execute(parent context.Context, p Project, env Environment, run
 		if p.Progressive != nil {
 			return progressiveApply(ctx, e.Runner, p, &run, func(text string) error { return save("verify", text) })
 		}
-		return applyObjects(ctx, e.Runner, p, objects, false, func(text string) error { return save("deploy", text) })
+		return applyObjects(ctx, e.Runner, p, objects, false, run.ForceConflicts, func(text string) error { return save("deploy", text) })
 	}()
 	now := time.Now().UTC()
 	run.EndedAt = &now

@@ -332,14 +332,40 @@ func validateObject(value object, p Project) (Resource, error) {
 	return Resource{Kind: kind, Name: name, Namespace: p.Namespace, Action: "apply"}, nil
 }
 
-func applyObjects(ctx context.Context, runner Runner, p Project, objects []object, dryRun bool, log func(string) error) error {
+func applyObjects(ctx context.Context, runner Runner, p Project, objects []object, dryRun, forceConflicts bool, log func(string) error) error {
+	for _, value := range objects {
+		if _, err := validateObject(value, p); err != nil {
+			return err
+		}
+	}
+	flags := []string{"-n", p.Namespace, "apply", "--server-side", "--field-manager=gitlane"}
+	if forceConflicts {
+		if err := log("Reconciliation explicitly reclaims configured fields on owned Gitlane resources\n"); err != nil {
+			return err
+		}
+		for _, value := range objects {
+			live, err := liveObject(ctx, runner, p, value)
+			if err != nil {
+				return err
+			}
+			if live == nil {
+				continue
+			}
+			meta, _ := live["metadata"].(map[string]any)
+			labels, _ := meta["labels"].(map[string]any)
+			if labels["gitlane.io/project"] != p.ID || labels["app.kubernetes.io/managed-by"] != "gitlane" {
+				return fmt.Errorf("reconciliation cannot reclaim fields on resources not owned by this Gitlane project")
+			}
+		}
+		flags = append(flags, "--force-conflicts")
+	}
 	// Preflight the whole batch before the first persistent mutation.
 	for _, value := range objects {
 		content, err := json.Marshal(value)
 		if err != nil {
 			return err
 		}
-		text, err := runner.Run(ctx, "", content, "kubectl", "-n", p.Namespace, "apply", "--server-side", "--field-manager=gitlane", "--dry-run=server", "-f", "-")
+		text, err := runner.Run(ctx, "", content, "kubectl", append(append([]string{}, flags...), "--dry-run=server", "-f", "-")...)
 		if logErr := log(text); logErr != nil {
 			return logErr
 		}
@@ -355,7 +381,7 @@ func applyObjects(ctx context.Context, runner Runner, p Project, objects []objec
 		if err != nil {
 			return err
 		}
-		text, err := runner.Run(ctx, "", content, "kubectl", "-n", p.Namespace, "apply", "--server-side", "--field-manager=gitlane", "-f", "-")
+		text, err := runner.Run(ctx, "", content, "kubectl", append(append([]string{}, flags...), "-f", "-")...)
 		if logErr := log(text); logErr != nil {
 			return logErr
 		}

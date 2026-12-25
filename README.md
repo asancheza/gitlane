@@ -73,7 +73,9 @@ the configured Deployment container with the reported registry digest.
   cannot approve their own work.
 - **Reconciliation:** poll the last successful desired state for drift. Detection
   is read-only; correction is explicit or opt-in `selfHeal`, and never bypasses
-  protected-environment approvals. No pruning.
+  protected-environment approvals. Reconciliation reclaims configured fields
+  only on resources still labeled as owned by this Gitlane project; ordinary
+  deployment retains server-side field-ownership checks. No pruning.
 - **Progressive delivery:** isolate a small replica canary from stable Service
   traffic, run HTTP or fresh single-series Prometheus threshold gates, and then
   verify the stable deployment. Optional rollback restores existing resource

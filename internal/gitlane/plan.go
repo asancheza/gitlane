@@ -119,6 +119,9 @@ func diffValues(path string, before, after any, changes *[]Change) error {
 
 func makePlan(ctx context.Context, runner Runner, p Project, objects []object, revision string, log func(string) error) (*Plan, error) {
 	plan := &Plan{CreatedAt: time.Now().UTC(), Objects: []json.RawMessage{}, Before: []json.RawMessage{}, Diffs: []ResourceDiff{}}
+	if err := log("Read-only desired-state projection permits field ownership conflicts; ordinary deployment still enforces ownership\n"); err != nil {
+		return nil, err
+	}
 	for _, value := range objects {
 		before, err := liveObject(ctx, runner, p, value)
 		if err != nil {
@@ -128,7 +131,7 @@ func makePlan(ctx context.Context, runner Runner, p Project, objects []object, r
 		if err != nil {
 			return nil, err
 		}
-		text, err := runner.Run(ctx, "", content, "kubectl", "-n", p.Namespace, "apply", "--server-side", "--field-manager=gitlane", "--dry-run=server", "-f", "-", "-o", "json")
+		text, err := runner.Run(ctx, "", content, "kubectl", "-n", p.Namespace, "apply", "--server-side", "--field-manager=gitlane", "--force-conflicts", "--dry-run=server", "-f", "-", "-o", "json")
 		if err != nil {
 			return nil, err
 		}

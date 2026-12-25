@@ -278,7 +278,7 @@ func progressiveApply(ctx context.Context, runner Runner, p Project, run *Run, l
 	if err := log("Creating isolated replica canary; stable traffic is unchanged\n"); err != nil {
 		return err
 	}
-	if err := applyObjects(ctx, runner, p, canaries, false, log); err != nil {
+	if err := applyObjects(ctx, runner, p, canaries, false, false, log); err != nil {
 		return err
 	}
 	if err := verifyChecks(ctx, p.Progressive.Checks, p.Namespace, canaries[0]["metadata"].(map[string]any)["name"].(string), service, run.ID, log); err != nil {
@@ -293,7 +293,7 @@ func progressiveApply(ctx context.Context, runner Runner, p Project, run *Run, l
 	if err := log("Canary gates passed; applying the stable workload\n"); err != nil {
 		return err
 	}
-	err = applyObjects(ctx, runner, p, objects, false, log)
+	err = applyObjects(ctx, runner, p, objects, false, run.ForceConflicts, log)
 	if err == nil {
 		err = verifyChecks(ctx, p.Progressive.Checks, p.Namespace, stable, stableService, run.ID, log)
 	}
@@ -313,7 +313,7 @@ func progressiveApply(ctx context.Context, runner Runner, p Project, run *Run, l
 		}
 		before = append(before, value)
 	}
-	if rollbackErr := applyObjects(rollbackCtx, runner, p, before, false, log); rollbackErr != nil {
+	if rollbackErr := applyObjects(rollbackCtx, runner, p, before, false, run.ForceConflicts, log); rollbackErr != nil {
 		run.Rollback = "failed"
 		return fmt.Errorf("%v; rollback failed: %w", err, rollbackErr)
 	}

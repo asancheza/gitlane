@@ -64,11 +64,12 @@ func TestResumedJobRequiresMatchingExecution(t *testing.T) {
 }
 
 type deliveryFixture struct {
-	mu         sync.Mutex
-	live       map[string]object
-	jobs       map[string]object
-	calls      []string
-	failStable bool
+	mu              sync.Mutex
+	live            map[string]object
+	jobs            map[string]object
+	calls           []string
+	failStable      bool
+	replicaConflict bool
 }
 
 func newDeliveryFixture() *deliveryFixture {
@@ -146,10 +147,14 @@ func (f *deliveryFixture) Run(ctx context.Context, dir string, input []byte, bin
 		if err := json.Unmarshal(input, &value); err != nil {
 			return "", err
 		}
+		meta := value["metadata"].(map[string]any)
+		live := f.live[namespace+"/"+strings.ToLower(value["kind"].(string))+"/"+meta["name"].(string)]
+		if f.replicaConflict && value["kind"] == "Deployment" && live != nil && live["spec"].(map[string]any)["replicas"] != value["spec"].(map[string]any)["replicas"] && !strings.Contains(command, "--force-conflicts") {
+			return "", fmt.Errorf("replicas conflict with another field manager")
+		}
 		if strings.Contains(command, "--dry-run=server") {
 			return string(input), nil
 		}
-		meta := value["metadata"].(map[string]any)
 		f.live[namespace+"/"+strings.ToLower(value["kind"].(string))+"/"+meta["name"].(string)] = value
 		return "applied\n", nil
 	}
@@ -225,6 +230,19 @@ func TestArtifactPromotionApprovalAndStalePlan(t *testing.T) {
 	if len(e.Store.Audits()) < 5 {
 		t.Fatal("audit evidence missing")
 	}
+	fixture.replicaConflict = true
+	fixture.live["stage-apps/deployment/api"]["spec"].(map[string]any)["replicas"] = float64(3)
+	reconcile := finishRun(t, e, DeliveryRequest{ProjectID: "api", Action: "reconcile", Environment: "staging", Confirmed: true}, operator)
+	if reconcile.Status != "awaiting_approval" || !reconcile.ForceConflicts {
+		t.Fatalf("protected reconciliation skipped review: %+v", reconcile)
+	}
+	if err := e.Approve(reconcile.ID, approver); err != nil {
+		t.Fatal(err)
+	}
+	reconciled := finishRun(t, e, DeliveryRequest{ProjectID: "api", Action: "apply", Environment: "staging", SourceRun: reconcile.ID, Confirmed: true}, operator)
+	if reconciled.Status != "succeeded" || !reconciled.ForceConflicts || fixture.live["stage-apps/deployment/api"]["spec"].(map[string]any)["replicas"] != float64(1) {
+		t.Fatalf("reviewed reconciliation did not reclaim owned fields: %+v", reconciled)
+	}
 }
 
 func TestDriftDetectionAndOptInCorrection(t *testing.T) {
@@ -235,6 +253,7 @@ func TestDriftDetectionAndOptInCorrection(t *testing.T) {
 		t.Fatal(initial.Error)
 	}
 	fixture.live["apps/deployment/api"]["spec"].(map[string]any)["replicas"] = float64(3)
+	fixture.replicaConflict = true
 	e.pollOnce(context.Background())
 	if len(e.Drifts()) != 1 || e.Drifts()[0].Status != "drifted" {
 		t.Fatal("drift not detected")
@@ -251,6 +270,26 @@ func TestDriftDetectionAndOptInCorrection(t *testing.T) {
 	e.pollOnce(context.Background())
 	if e.Drifts()[0].Status != "in_sync" {
 		t.Fatal("reconciliation did not converge")
+	}
+}
+
+func TestReconciliationCannotReclaimAnotherProjectsResources(t *testing.T) {
+	fixture := newDeliveryFixture()
+	e := testEngine(t, fixture)
+	initial := finishRun(t, e, DeliveryRequest{ProjectID: "api", Action: "pipeline", Confirmed: true}, operator)
+	if initial.Status != "succeeded" {
+		t.Fatal(initial.Error)
+	}
+	live := fixture.live["apps/deployment/api"]
+	live["metadata"].(map[string]any)["labels"].(map[string]any)["gitlane.io/project"] = "different-project"
+	live["spec"].(map[string]any)["replicas"] = float64(3)
+	fixture.replicaConflict = true
+	run := finishRun(t, e, DeliveryRequest{ProjectID: "api", Action: "reconcile", Confirmed: true}, operator)
+	if run.Status != "failed" || !strings.Contains(run.Error, "not owned") {
+		t.Fatalf("foreign ownership was not rejected: %+v", run)
+	}
+	if live["spec"].(map[string]any)["replicas"] != float64(3) {
+		t.Fatal("another project's resource was overwritten")
 	}
 }
 

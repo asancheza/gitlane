@@ -19,23 +19,24 @@ type Resource struct {
 }
 
 type Run struct {
-	ID          string     `json:"id"`
-	ProjectID   string     `json:"projectId"`
-	Action      string     `json:"action"`
-	Status      string     `json:"status"`
-	Phase       string     `json:"phase"`
-	Revision    string     `json:"revision"`
-	StartedAt   time.Time  `json:"startedAt"`
-	EndedAt     *time.Time `json:"endedAt,omitempty"`
-	Log         string     `json:"log"`
-	Error       string     `json:"error,omitempty"`
-	Resources   []Resource `json:"resources"`
-	Environment string     `json:"environment,omitempty"`
-	Actor       string     `json:"actor,omitempty"`
-	SourceRun   string     `json:"sourceRun,omitempty"`
-	Artifact    *Artifact  `json:"artifact,omitempty"`
-	Plan        *Plan      `json:"plan,omitempty"`
-	Rollback    string     `json:"rollback,omitempty"`
+	ID             string     `json:"id"`
+	ProjectID      string     `json:"projectId"`
+	Action         string     `json:"action"`
+	Status         string     `json:"status"`
+	Phase          string     `json:"phase"`
+	Revision       string     `json:"revision"`
+	StartedAt      time.Time  `json:"startedAt"`
+	EndedAt        *time.Time `json:"endedAt,omitempty"`
+	Log            string     `json:"log"`
+	Error          string     `json:"error,omitempty"`
+	Resources      []Resource `json:"resources"`
+	Environment    string     `json:"environment,omitempty"`
+	Actor          string     `json:"actor,omitempty"`
+	SourceRun      string     `json:"sourceRun,omitempty"`
+	Artifact       *Artifact  `json:"artifact,omitempty"`
+	Plan           *Plan      `json:"plan,omitempty"`
+	Rollback       string     `json:"rollback,omitempty"`
+	ForceConflicts bool       `json:"forceConflicts,omitempty"`
 }
 
 type Artifact struct {
