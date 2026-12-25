@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"strings"
@@ -49,15 +50,19 @@ func (ExecRunner) Run(ctx context.Context, dir string, input []byte, binary stri
 		cmd.Stdin = bytes.NewReader(input)
 	}
 	output := &limitedOutput{}
+	diagnostics := &limitedOutput{}
 	cmd.Stdout = output
-	cmd.Stderr = output
+	cmd.Stderr = diagnostics
 	err := cmd.Run()
 	text := output.String()
 	if output.truncated {
 		text += "\n[output truncated at 1 MiB]\n"
 	}
 	if err != nil {
-		return text, fmt.Errorf("%s failed: %w: %s", binary, err, text)
+		return text, fmt.Errorf("%s failed: %w: %s%s", binary, err, text, diagnostics.String())
+	}
+	if diagnostics.Len() > 0 {
+		slog.Info("command diagnostic", "command", binary, "output", strings.TrimSpace(diagnostics.String()), "truncated", diagnostics.truncated)
 	}
 	return text, nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -156,24 +157,9 @@ func readManifests(ctx context.Context, runner Runner, checkout string, p Projec
 		if err != nil {
 			return nil, err
 		}
-		var parsed object
-		if err := json.Unmarshal([]byte(text), &parsed); err != nil {
-			return nil, err
-		}
-		batch := []object{parsed}
-		if parsed["kind"] == "List" {
-			batch = nil
-			items, ok := parsed["items"].([]any)
-			if !ok {
-				return nil, fmt.Errorf("invalid manifest List")
-			}
-			for _, item := range items {
-				value, ok := item.(map[string]any)
-				if !ok {
-					return nil, fmt.Errorf("invalid manifest List item")
-				}
-				batch = append(batch, value)
-			}
+		batch, err := decodeObjects(text)
+		if err != nil {
+			return nil, fmt.Errorf("decode rendered manifests: %w", err)
 		}
 		for _, value := range batch {
 			resource, err := validateObject(value, p)
@@ -192,6 +178,36 @@ func readManifests(ctx context.Context, runner Runner, checkout string, p Projec
 		return nil, fmt.Errorf("manifest list is empty")
 	}
 	return objects, nil
+}
+
+func decodeObjects(text string) ([]object, error) {
+	decoder := json.NewDecoder(strings.NewReader(text))
+	var result []object
+	// kubectl prints a JSON stream for multi-document YAML, but a List for
+	// some other inputs. Both represent one manifest batch.
+	for {
+		var parsed object
+		if err := decoder.Decode(&parsed); err == io.EOF {
+			return result, nil
+		} else if err != nil {
+			return nil, err
+		}
+		if parsed["kind"] != "List" {
+			result = append(result, parsed)
+			continue
+		}
+		items, ok := parsed["items"].([]any)
+		if !ok {
+			return nil, fmt.Errorf("invalid manifest List")
+		}
+		for _, item := range items {
+			value, ok := item.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("invalid manifest List item")
+			}
+			result = append(result, value)
+		}
+	}
 }
 
 func validateObject(value object, p Project) (Resource, error) {

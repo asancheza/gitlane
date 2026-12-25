@@ -239,6 +239,23 @@ func TestUnsupportedResourcesAndSymlinkEscapeFail(t *testing.T) {
 	}
 }
 
+func TestManifestDecoderHandlesKubectlStreamsAndLists(t *testing.T) {
+	for _, input := range []string{
+		`{"kind":"Deployment"} {"kind":"Service"}`,
+		`{"kind":"List","items":[{"kind":"Deployment"},{"kind":"Service"}]}`,
+	} {
+		objects, err := decodeObjects(input)
+		if err != nil || len(objects) != 2 || objects[0]["kind"] != "Deployment" || objects[1]["kind"] != "Service" {
+			t.Fatalf("multi-resource batch was not decoded: %v / %v", objects, err)
+		}
+	}
+	for _, input := range []string{`{"kind":"Deployment"} broken`, `{"kind":"List","items":[42]}`} {
+		if _, err := decodeObjects(input); err == nil {
+			t.Fatalf("invalid manifest stream accepted: %s", input)
+		}
+	}
+}
+
 func TestStoreRestartInterruptsInsteadOfRetrying(t *testing.T) {
 	dir := t.TempDir()
 	store, err := OpenStore(dir)
