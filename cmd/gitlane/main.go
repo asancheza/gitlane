@@ -63,7 +63,7 @@ func run() error {
 			}
 			token = strings.TrimSpace(string(content))
 		}
-		if len(token) < 32 || strings.ContainsAny(token, " \t\r\n") {
+		if token != "" && (len(token) < 32 || strings.ContainsAny(token, " \t\r\n")) {
 			return fmt.Errorf("provide an administrative token with at least 32 non-whitespace characters")
 		}
 		config, err := gitlane.LoadConfig(*configPath)
@@ -76,7 +76,10 @@ func run() error {
 		}
 		defer store.Close()
 		engine = &gitlane.Engine{Config: config, Store: store, Runner: gitlane.ExecRunner{}, AllowDeploy: *allowDeploy}
-		handler = gitlane.Handler(ctx, engine, token, assets)
+		handler, err = gitlane.Handler(ctx, engine, token, assets)
+		if err != nil {
+			return err
+		}
 		go engine.Poll(ctx)
 	}
 	server := &http.Server{Addr: *listen, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}

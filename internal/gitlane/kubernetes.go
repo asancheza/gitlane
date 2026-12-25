@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -20,7 +21,7 @@ func jobManifest(p Project, namespace, id, revision string, timeout int) object 
 	security := object{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": object{"drop": []string{"ALL"}}}
 	return object{
 		"apiVersion": "batch/v1", "kind": "Job",
-		"metadata": object{"name": id, "namespace": namespace, "labels": object{"app.kubernetes.io/managed-by": "gitlane", "gitlane.io/project": p.ID}},
+		"metadata": object{"name": id, "namespace": namespace, "labels": object{"app.kubernetes.io/managed-by": "gitlane", "gitlane.io/project": p.ID}, "annotations": object{"gitlane.io/revision": revision}},
 		"spec": object{
 			"backoffLimit": 0, "activeDeadlineSeconds": timeout, "ttlSecondsAfterFinished": 86400,
 			"template": object{"metadata": object{"labels": object{"app.kubernetes.io/name": "gitlane-ci"}},
@@ -47,21 +48,43 @@ func jobManifest(p Project, namespace, id, revision string, timeout int) object 
 }
 
 func runCI(ctx context.Context, runner Runner, p Project, config Config, id, revision string, log func(string) error) error {
-	content, err := json.Marshal(jobManifest(p, config.WorkerNamespace, id, revision, config.TimeoutSeconds))
+	_, err := runJob(ctx, runner, jobManifest(p, config.WorkerNamespace, id, revision, config.TimeoutSeconds), config.WorkerNamespace, id, "ci", log)
+	return err
+}
+
+func runJob(ctx context.Context, runner Runner, manifest object, namespace, id, container string, log func(string) error) (string, error) {
+	content, err := json.Marshal(manifest)
 	if err != nil {
-		return err
+		return "", err
 	}
-	output, err := runner.Run(ctx, "", content, "kubectl", "-n", config.WorkerNamespace, "create", "-f", "-")
-	if logErr := log(output); logErr != nil {
-		return logErr
-	}
+	existing, err := runner.Run(ctx, "", nil, "kubectl", "-n", namespace, "get", "job", id, "--ignore-not-found", "-o", "json")
 	if err != nil {
-		return err
+		return "", err
+	}
+	if strings.TrimSpace(existing) != "" {
+		var job object
+		if err := json.Unmarshal([]byte(existing), &job); err != nil {
+			return "", err
+		}
+		if err := ownedJob(job, manifest); err != nil {
+			return "", err
+		}
+		if err := verifyJobSpec(job, manifest); err != nil {
+			return "", err
+		}
+	} else {
+		output, err := runner.Run(ctx, "", content, "kubectl", "-n", namespace, "create", "-f", "-")
+		if logErr := log(output); logErr != nil {
+			return "", logErr
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	for {
-		output, err := runner.Run(ctx, "", nil, "kubectl", "-n", config.WorkerNamespace, "get", "job", id, "-o", "json")
+		output, err := runner.Run(ctx, "", nil, "kubectl", "-n", namespace, "get", "job", id, "-o", "json")
 		if err != nil {
-			return err
+			return "", err
 		}
 		var job struct {
 			Status struct {
@@ -73,38 +96,101 @@ func runCI(ctx context.Context, runner Runner, p Project, config Config, id, rev
 			} `json:"status"`
 		}
 		if err := json.Unmarshal([]byte(output), &job); err != nil {
-			return fmt.Errorf("decode Job status: %w", err)
+			return "", fmt.Errorf("decode Job status: %w", err)
 		}
 		for _, condition := range job.Status.Conditions {
 			if condition.Status == "True" && (condition.Type == "Complete" || condition.Type == "Failed") {
-				for _, container := range []string{"checkout", "ci"} {
-					text, logErr := runner.Run(ctx, "", nil, "kubectl", "-n", config.WorkerNamespace, "logs", "job/"+id, "-c", container, "--tail=1000")
+				var evidence string
+				for _, name := range []string{"checkout", container} {
+					text, logErr := runner.Run(ctx, "", nil, "kubectl", "-n", namespace, "logs", "job/"+id, "-c", name, "--tail=1000")
 					if logErr != nil {
 						if err := log("Log retrieval failed: " + logErr.Error() + "\n"); err != nil {
-							return err
+							return "", err
 						}
 						// CI success cannot be reported if its execution evidence is unavailable.
 						if condition.Type == "Complete" {
-							return logErr
+							return "", logErr
 						}
-					} else if err := log("[" + container + "]\n" + text); err != nil {
-						return err
+					} else if err := log("[" + name + "]\n" + text); err != nil {
+						return "", err
+					}
+					if name == container {
+						evidence = text
 					}
 				}
 				if condition.Type == "Failed" {
-					return fmt.Errorf("CI Job failed: %s", condition.Message)
+					return "", fmt.Errorf("%s Job failed: %s", container, condition.Message)
 				}
-				return nil
+				return evidence, nil
 			}
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for CI Job %s: %w; inspect the Job before retrying", id, ctx.Err())
+			return "", fmt.Errorf("waiting for %s Job %s: %w; inspect the Job before retrying", container, id, ctx.Err())
 		case <-time.After(2 * time.Second):
 		}
 	}
 }
 
+func ownedJob(actual, expected object) error {
+	meta, ok := actual["metadata"].(map[string]any)
+	if !ok {
+		return fmt.Errorf("Job metadata missing")
+	}
+	desired := expected["metadata"].(map[string]any)
+	labels, _ := meta["labels"].(map[string]any)
+	annotations, _ := meta["annotations"].(map[string]any)
+	expectedLabels := desired["labels"].(map[string]any)
+	expectedAnnotations := desired["annotations"].(map[string]any)
+	if meta["name"] != desired["name"] || meta["namespace"] != desired["namespace"] || labels["app.kubernetes.io/managed-by"] != "gitlane" || labels["gitlane.io/project"] != expectedLabels["gitlane.io/project"] || annotations["gitlane.io/revision"] != expectedAnnotations["gitlane.io/revision"] {
+		return fmt.Errorf("existing Job does not belong to this pinned execution")
+	}
+	return nil
+}
+
+func verifyJobSpec(actual, expected object) error {
+	content, err := json.Marshal(expected["spec"])
+	if err != nil {
+		return err
+	}
+	var spec any
+	if err := json.Unmarshal(content, &spec); err != nil {
+		return err
+	}
+	if !containsSpec(actual["spec"], spec) {
+		return fmt.Errorf("existing Job execution specification differs; configuration changes require a fresh run")
+	}
+	return nil
+}
+
+func containsSpec(actual, expected any) bool {
+	switch value := expected.(type) {
+	case map[string]any:
+		got, ok := actual.(map[string]any)
+		if !ok {
+			return false
+		}
+		for key, item := range value {
+			if !containsSpec(got[key], item) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		got, ok := actual.([]any)
+		if !ok || len(got) != len(value) {
+			return false
+		}
+		for i, item := range value {
+			if !containsSpec(got[i], item) {
+				return false
+			}
+		}
+		return true
+	default:
+		return reflect.DeepEqual(actual, expected)
+	}
+}
 func readManifests(ctx context.Context, runner Runner, checkout string, p Project) ([]object, error) {
 	dir := filepath.Join(checkout, p.Path)
 	// Check every path component, including the configured manifest directory.

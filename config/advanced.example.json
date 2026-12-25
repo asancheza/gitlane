@@ -1,0 +1,54 @@
+{
+  "workerNamespace": "gitlane-ci",
+  "pollSeconds": 60,
+  "timeoutSeconds": 900,
+  "tokens": [
+    {"id": "release-operator", "role": "operator", "file": "/credentials/operator.token"},
+    {"id": "release-approver", "role": "approver", "file": "/credentials/approver.token"},
+    {"id": "observer", "role": "reader", "file": "/credentials/reader.token"}
+  ],
+  "oidc": {
+    "issuer": "https://YOUR_IDENTITY_PROVIDER",
+    "clientId": "gitlane",
+    "clientSecretFile": "/credentials/oidc-client.secret",
+    "redirectUrl": "https://YOUR_GITLANE_HOST/auth/callback",
+    "subjects": {
+      "OPERATOR_SUBJECT": "operator",
+      "APPROVER_SUBJECT": "approver",
+      "OBSERVER_SUBJECT": "reader"
+    }
+  },
+  "projects": [{
+    "id": "hello-gitlane",
+    "name": "Hello Gitlane",
+    "repository": "https://github.com/asancheza/gitlane",
+    "ref": "main",
+    "path": "examples/hello/manifests",
+    "namespace": "gitlane-apps",
+    "image": "node:22-alpine",
+    "command": ["node", "--test", "examples/hello/app.test.mjs"],
+    "autoSync": false,
+    "selfHeal": false,
+    "build": {
+      "address": "tcp://YOUR_BUILDKIT_HOST:1234",
+      "tlsSecret": "buildkit-client-tls",
+      "registrySecret": "registry-auth",
+      "imageRepository": "YOUR_REGISTRY/hello-gitlane",
+      "context": "examples/hello",
+      "dockerfile": "Dockerfile",
+      "container": "web"
+    },
+    "environments": [
+      {"name": "dev", "namespace": "gitlane-apps", "path": "examples/hello/manifests", "requireApproval": false},
+      {"name": "staging", "namespace": "gitlane-staging", "path": "examples/hello/manifests", "requireApproval": true},
+      {"name": "production", "namespace": "gitlane-production", "path": "examples/hello/manifests", "requireApproval": true}
+    ],
+    "progressive": {
+      "canaryReplicas": 1,
+      "autoRollback": false,
+      "checks": [
+        {"name": "availability", "url": "http://{service}.{namespace}.svc.cluster.local/", "status": 200}
+      ]
+    }
+  }]
+}

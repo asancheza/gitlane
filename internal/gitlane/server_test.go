@@ -12,7 +12,10 @@ import (
 func TestHTTPAuthenticationAndStrictRequests(t *testing.T) {
 	engine := testEngine(t, &executionFixture{})
 	token := strings.Repeat("t", 32)
-	handler := Handler(context.Background(), engine, token, fstest.MapFS{"index.html": {Data: []byte("console")}})
+	handler, err := Handler(context.Background(), engine, token, fstest.MapFS{"index.html": {Data: []byte("console")}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		method, path, auth, body string
 		status                   int

@@ -1,11 +1,19 @@
-export const labels = {succeeded: "Succeeded", failed: "Failed", running: "Running", interrupted: "Interrupted", idle: "Not deployed"};
+export const labels = {succeeded: "Succeeded", failed: "Failed", running: "Running", interrupted: "Interrupted", canceled: "Canceled", awaiting_approval: "Awaiting approval", approved: "Approved", in_sync: "In sync", drifted: "Drifted", unknown: "Unknown", idle: "Not deployed"};
 
-export function latestRun(runs, projectId) {
-  return runs.find(run => run.projectId === projectId && run.action !== "plan") ?? null;
+export function latestRun(runs, projectId, environment) {
+  return runs.find(run => run.projectId === projectId && run.action !== "plan" && run.action !== "drift" && (!environment || (run.environment ?? "default") === environment)) ?? null;
+}
+
+export function targets(project) {
+  return project.environments?.length ? project.environments : [{name: "default", namespace: project.namespace, path: project.path}];
+}
+
+export function can(role, action) {
+  return role === "admin" || (action === "operate" && role === "operator") || (action === "approve" && role === "approver");
 }
 
 export function summary(projects, runs) {
-  const latest = projects.map(project => latestRun(runs, project.id));
+  const latest = projects.flatMap(project => targets(project).map(env => latestRun(runs, project.id, env.name)));
   const finished = runs.filter(run => run.status === "succeeded" || run.status === "failed");
   return {
     applications: projects.length,
@@ -65,5 +73,14 @@ export function demoState(now = Date.now()) {
       ...(status === "failed" ? {error: "Simulated CI failure: upstream timeout. Deployment was not attempted."} : {}),
     };
   });
-  return {projects, runs, mode: "demo", allowDeploy: true};
+  projects[0].environments = [{name: "dev", namespace: "commerce", path: "deploy"}, {name: "staging", namespace: "commerce-stage", path: "deploy", requireApproval: true}, {name: "production", namespace: "commerce-prod", path: "deploy", requireApproval: true}];
+  const artifact = {repository: "registry.example/storefront", digest: `sha256:${"a".repeat(64)}`, revision: runs[0].revision, buildRun: runs[0].id, image: `registry.example/storefront@sha256:${"a".repeat(64)}`};
+  runs.forEach(run => {
+    run.actor = "demo-operator";
+    run.environment = run.projectId === "storefront" ? "dev" : "default";
+    run.plan = {hash: "b".repeat(64), createdAt: run.startedAt, diffs: [{kind: "Deployment", name: run.projectId, action: "update", changes: [{path: "/spec/replicas", before: 1, after: 2}]}]};
+    if (run.projectId === "storefront") run.artifact = {...artifact, revision: run.revision};
+  });
+  runs.unshift({id: "demo-approval", projectId: "storefront", action: "promote", environment: "staging", sourceRun: "demo-001", actor: "demo-operator", status: "awaiting_approval", phase: "approval", revision: artifact.revision, artifact, plan: {hash: "c".repeat(64), createdAt: new Date(now).toISOString(), diffs: [{kind: "Deployment", name: "storefront", action: "create", changes: [{path: "/spec/template/spec/containers/0/image", before: null, after: artifact.image}]}]}, startedAt: new Date(now - 30000).toISOString(), endedAt: new Date(now).toISOString(), resources: [], log: "[SIMULATED EXECUTION - NO CLUSTER ACCESS]\nThe same digest is staged for promotion. Independent approval is required.\n"});
+  return {projects, runs, mode: "demo", allowDeploy: true, identity: {id: "demo-operator", role: "operator"}, drift: [{projectId: "edge-gateway", environment: "default", status: "drifted", checkedAt: new Date(now).toISOString()}], audit: [{at: new Date(now).toISOString(), actor: "demo-operator", action: "promote", target: "demo-approval", result: "awaiting_approval"}]};
 }

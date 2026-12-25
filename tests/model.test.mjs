@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {summary, latestRun, matches, escapeHTML, safeURL, demoState} from "../web/model.js";
+import {summary, latestRun, matches, escapeHTML, safeURL, demoState, targets, can} from "../web/model.js";
 
 test("plans do not establish delivery and failed latest deployments replace success", () => {
   const projects = [{id: "api"}, {id: "web"}];
@@ -33,4 +33,16 @@ test("every demo execution is explicitly synthetic and failed CI has no deployme
   assert.equal(state.mode, "demo");
   assert.ok(state.runs.every(run => run.log.includes("SIMULATED") && run.log.includes("NO CLUSTER ACCESS")));
   assert.deepEqual(state.runs.find(run => run.status === "failed").resources, []);
+});
+
+test("delivery state is environment-scoped and reader/approver roles cannot operate", () => {
+  const project = {id: "api", environments: [{name: "dev"}, {name: "production"}]};
+  const runs = [{projectId: "api", environment: "production", action: "promote", status: "awaiting_approval"}, {projectId: "api", environment: "dev", action: "pipeline", status: "succeeded"}];
+  assert.equal(targets(project).length, 2);
+  assert.equal(latestRun(runs, "api", "dev").status, "succeeded");
+  assert.equal(summary([project], runs).deployed, 1);
+  assert.ok(!can("reader", "operate"));
+  assert.ok(!can("approver", "operate"));
+  assert.ok(can("approver", "approve"));
+  assert.ok(can("operator", "operate"));
 });

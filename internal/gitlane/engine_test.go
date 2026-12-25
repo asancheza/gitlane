@@ -58,6 +58,8 @@ func (f *executionFixture) Run(ctx context.Context, dir string, input []byte, bi
 		return "checked out\n", os.WriteFile(filepath.Join(checkout, "manifests", "app.yaml"), []byte("fixture"), 0600)
 	case binary == "git" && strings.Contains(command, "rev-parse"):
 		return testRevision + "\n", nil
+	case strings.Contains(command, " get ") && strings.Contains(command, "--ignore-not-found"):
+		return "", nil
 	case strings.Contains(command, "get job"):
 		if f.jobFailed {
 			return `{"status":{"conditions":[{"type":"Failed","status":"True","message":"tests failed"}]}}`, nil
@@ -71,6 +73,8 @@ func (f *executionFixture) Run(ctx context.Context, dir string, input []byte, bi
 		value := object{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": object{"name": "api", "namespace": namespace}}
 		content, _ := json.Marshal(value)
 		return string(content), nil
+	case strings.Contains(command, "--dry-run=server") && strings.Contains(command, "-o json"):
+		return string(input), nil
 	default:
 		return "ok\n", nil
 	}
