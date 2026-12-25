@@ -3,13 +3,16 @@ package gitlane
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -392,6 +395,7 @@ func TestMetricGatesRejectMissingStaleAndNonFiniteSamples(t *testing.T) {
 	if err != nil || value != 0.01 {
 		t.Fatal(value, err)
 	}
+
 	for _, body := range []string{
 		`{"status":"success","data":{"resultType":"vector","result":[]}}`,
 		strings.Replace(good, `"0.01"`, `"NaN"`, 1),
@@ -406,5 +410,52 @@ func TestMetricGatesRejectMissingStaleAndNonFiniteSamples(t *testing.T) {
 	defer server.Close()
 	if err := verifyChecks(context.Background(), []Check{{Name: "errors", URL: server.URL, Query: "error_ratio", Max: &max}}, "apps", "api", "api", "gl-test", func(string) error { return nil }); err == nil {
 		t.Fatal("metric threshold was not enforced")
+	}
+}
+
+func TestVerificationWaitsForEndpointRoutingWithoutRetryingFailedGates(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(200) })}
+	defer server.Close()
+	started := false
+	err = verifyChecks(context.Background(), []Check{{Name: "availability", URL: "http://" + address}}, "apps", "api", "api", "gl-test", func(text string) error {
+		if strings.Contains(text, "dial failure") && !started {
+			listener, err := net.Listen("tcp", address)
+			if err != nil {
+				return err
+			}
+			started = true
+			go func() {
+				if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+					t.Errorf("endpoint server: %v", err)
+				}
+			}()
+		}
+		return nil
+	})
+	if err != nil || !started {
+		t.Fatalf("endpoint propagation was not handled: %v", err)
+	}
+	var requests atomic.Int32
+	failed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { requests.Add(1); w.WriteHeader(503) }))
+	defer failed.Close()
+	if err := verifyChecks(context.Background(), []Check{{Name: "availability", URL: failed.URL}}, "apps", "api", "api", "gl-test", func(string) error { return nil }); err == nil || requests.Load() != 1 {
+		t.Fatal("a failed HTTP gate was retried or accepted")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := server.Close(); err != nil {
+		t.Fatal(err)
+	}
+	err = verifyChecks(ctx, []Check{{Name: "availability", URL: "http://" + address}}, "apps", "api", "api", "gl-test", func(string) error { cancel(); return nil })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("endpoint wait did not cancel: %v", err)
 	}
 }

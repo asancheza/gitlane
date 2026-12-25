@@ -3,9 +3,11 @@ package gitlane
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -51,9 +53,27 @@ func verifyChecks(ctx context.Context, checks []Check, namespace, deployment, se
 			}
 			request.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(content)))
 		}
-		response, err := client.Do(request)
-		if err != nil {
-			return fmt.Errorf("verification %s: %w", check.Name, err)
+		// Only dial failures are retried while new Service routing propagates.
+		var response *http.Response
+		for attempt := 0; ; attempt++ {
+			response, err = client.Do(request)
+			if err == nil {
+				break
+			}
+			var dialError *net.OpError
+			if attempt >= 7 || !errors.As(err, &dialError) || dialError.Op != "dial" {
+				return fmt.Errorf("verification %s: %w", check.Name, err)
+			}
+			if err := log(check.Name + ": waiting for endpoint routing after a dial failure\n"); err != nil {
+				return err
+			}
+			timer := time.NewTimer(time.Second)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return ctx.Err()
+			case <-timer.C:
+			}
 		}
 		body, readErr := io.ReadAll(io.LimitReader(response.Body, 1<<20+1))
 		closeErr := response.Body.Close()
