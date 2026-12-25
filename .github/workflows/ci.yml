@@ -1,0 +1,23 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: test -z "$(gofmt -l cmd internal web/*.go)"
+      - run: go vet ./... && go test -race ./...
+      - run: node --test tests/*.test.mjs examples/hello/app.test.mjs
+      - run: bash scripts/build-site.sh && git diff --exit-code -- docs
+      - run: go build ./cmd/gitlane

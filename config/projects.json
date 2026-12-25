@@ -1,0 +1,18 @@
+{
+  "workerNamespace": "gitlane-ci",
+  "pollSeconds": 60,
+  "timeoutSeconds": 600,
+  "projects": [
+    {
+      "id": "hello-gitlane",
+      "name": "Hello Gitlane",
+      "repository": "https://github.com/asancheza/gitlane",
+      "ref": "main",
+      "path": "examples/hello/manifests",
+      "namespace": "gitlane-apps",
+      "image": "node:22-alpine",
+      "command": ["node", "--test", "examples/hello/app.test.mjs"],
+      "autoSync": false
+    }
+  ]
+}

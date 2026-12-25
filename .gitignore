@@ -1,0 +1,5 @@
+/gitlane
+/data/
+/coverage.out
+.DS_Store
+*.token

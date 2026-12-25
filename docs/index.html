@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Gitlane is an independent, Kubernetes-native CI/CD engine with a focused delivery workspace."><meta name="theme-color" content="#101113"><title>Gitlane - A clearer path from commit to cluster</title><link rel="icon" href="demo/mark.svg"><link rel="stylesheet" href="site.css"><script src="site.js" defer></script></head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="site-header"><a href="./" class="brand"><span class="mark">g/</span>gitlane<span class="alpha">alpha</span></a><nav aria-label="Main navigation"><a href="#features">Features</a><a href="guide.html">Documentation</a><a href="https://github.com/asancheza/gitlane">GitHub &#8599;</a><button id="theme" aria-label="Switch color theme">Light / dark</button></nav></header>
+  <main id="main">
+    <section class="hero">
+      <a class="announcement" href="guide.html#boundaries"><span class="dot"></span> Independent engine. Open source. Early alpha. <span>&#8594;</span></a>
+      <h1>A clearer path<br>from commit to cluster.</h1>
+      <p>CI jobs. Git-backed delivery. One focused workspace.<br>Built from scratch, running on Kubernetes, owned by you.</p>
+      <div class="cta"><a class="button primary" href="demo/?demo=1">Explore the demo <span>&#8594;</span></a><a class="button" href="guide.html#running">Run Gitlane <span>&#8599;</span></a></div>
+      <div class="hero-meta"><span>Go + vanilla JavaScript</span><span>No Argo dependency</span><span>MIT licensed</span></div>
+      <div class="preview-wrap"><div class="preview-top"><span></span><span></span><span></span><div>gitlane / delivery workspace <small>OFFLINE DEMO</small></div></div><div class="preview"><iframe src="demo/?demo=1" title="Gitlane console with clearly labeled synthetic data" loading="lazy"></iframe></div></div>
+      <p class="preview-caption">An actual interactive console, with synthetic data. No cluster connection required.</p>
+    </section>
+    <section class="principle"><span class="eyebrow">LESS GLUE. MORE CLARITY.</span><h2>Delivery should feel like a flow.<br>Not a collection of tabs.</h2><p>Gitlane brings the commit, CI result, resource plan and rollout into one view. A lightweight alternative to assembling separate pipeline and GitOps control planes.</p><div class="flow"><div><span>01</span><strong>Checkout</strong><small>Pin the exact Git revision</small></div><b>&#8594;</b><div><span>02</span><strong>Test</strong><small>Run an isolated CI Job</small></div><b>&#8594;</b><div><span>03</span><strong>Preflight</strong><small>Validate every resource</small></div><b>&#8594;</b><div><span>04</span><strong>Deliver</strong><small>Apply and verify rollout</small></div></div></section>
+    <section id="features" class="features"><div class="section-intro"><span class="eyebrow">A SMALLER, INTENTIONAL SURFACE</span><h2>Everything you need<br>to see the next step.</h2><p>Inspired by the focus of Linear and the operational clarity of kube-commander. A new implementation, not a reskin of Argo.</p></div><div class="feature-grid">
+      <article><span class="feature-icon">&#8644;</span><h3>Kubernetes-native CI</h3><p>Run an operator-configured command in a Job at an immutable revision. No service-account token inside CI containers.</p><code>commit &#8594; Job &#8594; result</code></article>
+      <article><span class="feature-icon">&#9671;</span><h3>Git-backed delivery</h3><p>Deploy YAML or JSON from public HTTPS repositories. Opt-in branch polling starts pipelines when a new revision appears.</p><code>Git is the desired state</code></article>
+      <article><span class="feature-icon">&#8862;</span><h3>A plan before the apply</h3><p>Server-side dry run validates the entire batch first. Deployments, ClusterIP Services and ConfigMaps, in configured namespaces.</p><code>no force-conflicts, no pruning</code></article>
+      <article><span class="feature-icon">&#9719;</span><h3>History that stays</h3><p>Atomic file-backed run history records revisions, stages, logs and resource inventory. Restarted operations become interrupted, not silently retried.</p><code>single replica + persistent volume</code></article>
+      <article><span class="feature-icon">&#8981;</span><h3>A focused workspace</h3><p>Applications, runs and applied inventory. Search, status filters, keyboard navigation and light or dark themes without a frontend build chain.</p><code>/ to search &middot; 1-4 to navigate</code></article>
+      <article><span class="feature-icon">&#10003;</span><h3>Explicit by default</h3><p>Writes need an engine flag and confirmation. CI failure blocks delivery. A rollout failure stays failed, with evidence available for inspection.</p><code>no success-shaped fallbacks</code></article>
+    </div></section>
+    <section class="boundaries"><div><span class="eyebrow">HONEST ABOUT THE ALPHA</span><h2>Small enough to understand.<br>Clear enough to trust.</h2><p>This is an MVP, not a production-ready Argo replacement. One operator, one engine, public repositories and a bounded resource set. No Helm, multi-cluster scheduling, automatic rollback, pruning, artifact promotion, SSO or multi-user RBAC yet.</p><a href="guide.html#boundaries">Read the architecture and boundaries &#8594;</a></div><div class="terminal"><div><span class="dot"></span> Your laptop. No infrastructure.</div><pre><span>$</span> gitlane --demo
+<em>Gitlane listening on 127.0.0.1:8080</em>
+
+<span># Ready to connect your cluster?</span>
+gitlane --config config/projects.json \
+  --token-file /path/to/admin.token \
+  --data ./data
+
+<span># Review the plan before enabling writes.</span></pre></div></section>
+    <section class="final-cta"><span class="eyebrow">FROM COMMIT TO CLUSTER</span><h2>Keep delivery in your lane.</h2><p>Explore the workspace. Read the engine. Run it yourself.</p><div class="cta"><a class="button primary" href="demo/?demo=1">Open interactive demo &#8594;</a><a class="button" href="https://github.com/asancheza/gitlane">View source on GitHub &#8599;</a></div></section>
+  </main>
+  <footer class="site-footer"><a href="./" class="brand"><span class="mark">g/</span>gitlane</a><span>Independent Kubernetes-native CI/CD.</span><div><a href="guide.html">Documentation</a><a href="https://github.com/asancheza/gitlane">GitHub</a><span>MIT &middot; by asancheza</span></div></footer>
+</body></html>

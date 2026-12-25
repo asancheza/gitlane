@@ -1,0 +1,277 @@
+package gitlane
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+)
+
+type object = map[string]any
+
+func jobManifest(p Project, namespace, id, revision string, timeout int) object {
+	mounts := []object{{"name": "workspace", "mountPath": "/workspace"}, {"name": "tmp", "mountPath": "/tmp"}}
+	security := object{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": object{"drop": []string{"ALL"}}}
+	return object{
+		"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": object{"name": id, "namespace": namespace, "labels": object{"app.kubernetes.io/managed-by": "gitlane", "gitlane.io/project": p.ID}},
+		"spec": object{
+			"backoffLimit": 0, "activeDeadlineSeconds": timeout, "ttlSecondsAfterFinished": 86400,
+			"template": object{"metadata": object{"labels": object{"app.kubernetes.io/name": "gitlane-ci"}},
+				"spec": object{
+					"restartPolicy": "Never", "automountServiceAccountToken": false,
+					"securityContext": object{"runAsNonRoot": true, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000, "seccompProfile": object{"type": "RuntimeDefault"}},
+					"volumes":         []object{{"name": "workspace", "emptyDir": object{"sizeLimit": "1Gi"}}, {"name": "tmp", "emptyDir": object{"sizeLimit": "256Mi"}}},
+					"initContainers": []object{{
+						"name": "checkout", "image": "alpine/git:2.47.2", "command": []string{"sh", "-ec",
+							`mkdir -p /workspace/source; cd /workspace/source; git init; git remote add origin "$GIT_REPOSITORY"; git fetch --depth 1 origin "$GIT_REVISION"; git checkout --detach FETCH_HEAD`},
+						"env":          []object{{"name": "GIT_REPOSITORY", "value": p.Repository}, {"name": "GIT_REVISION", "value": revision}, {"name": "HOME", "value": "/tmp"}, {"name": "GIT_TERMINAL_PROMPT", "value": "0"}},
+						"volumeMounts": mounts, "securityContext": security,
+						"resources": object{"requests": object{"cpu": "100m", "memory": "64Mi"}, "limits": object{"cpu": "1", "memory": "256Mi"}},
+					}},
+					"containers": []object{{
+						"name": "ci", "image": p.Image, "command": p.Command, "workingDir": "/workspace/source",
+						"env":          []object{{"name": "HOME", "value": "/tmp"}, {"name": "CI", "value": "true"}, {"name": "GITLANE_REVISION", "value": revision}},
+						"volumeMounts": mounts, "securityContext": security,
+						"resources": object{"requests": object{"cpu": "100m", "memory": "128Mi"}, "limits": object{"cpu": "1", "memory": "512Mi"}},
+					}},
+				}},
+		},
+	}
+}
+
+func runCI(ctx context.Context, runner Runner, p Project, config Config, id, revision string, log func(string) error) error {
+	content, err := json.Marshal(jobManifest(p, config.WorkerNamespace, id, revision, config.TimeoutSeconds))
+	if err != nil {
+		return err
+	}
+	output, err := runner.Run(ctx, "", content, "kubectl", "-n", config.WorkerNamespace, "create", "-f", "-")
+	if logErr := log(output); logErr != nil {
+		return logErr
+	}
+	if err != nil {
+		return err
+	}
+	for {
+		output, err := runner.Run(ctx, "", nil, "kubectl", "-n", config.WorkerNamespace, "get", "job", id, "-o", "json")
+		if err != nil {
+			return err
+		}
+		var job struct {
+			Status struct {
+				Conditions []struct {
+					Type    string `json:"type"`
+					Status  string `json:"status"`
+					Message string `json:"message"`
+				} `json:"conditions"`
+			} `json:"status"`
+		}
+		if err := json.Unmarshal([]byte(output), &job); err != nil {
+			return fmt.Errorf("decode Job status: %w", err)
+		}
+		for _, condition := range job.Status.Conditions {
+			if condition.Status == "True" && (condition.Type == "Complete" || condition.Type == "Failed") {
+				for _, container := range []string{"checkout", "ci"} {
+					text, logErr := runner.Run(ctx, "", nil, "kubectl", "-n", config.WorkerNamespace, "logs", "job/"+id, "-c", container, "--tail=1000")
+					if logErr != nil {
+						if err := log("Log retrieval failed: " + logErr.Error() + "\n"); err != nil {
+							return err
+						}
+						// CI success cannot be reported if its execution evidence is unavailable.
+						if condition.Type == "Complete" {
+							return logErr
+						}
+					} else if err := log("[" + container + "]\n" + text); err != nil {
+						return err
+					}
+				}
+				if condition.Type == "Failed" {
+					return fmt.Errorf("CI Job failed: %s", condition.Message)
+				}
+				return nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for CI Job %s: %w; inspect the Job before retrying", id, ctx.Err())
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+
+func readManifests(ctx context.Context, runner Runner, checkout string, p Project) ([]object, error) {
+	dir := filepath.Join(checkout, p.Path)
+	// Check every path component, including the configured manifest directory.
+	checkoutRoot, err := filepath.EvalSymlinks(checkout)
+	if err != nil {
+		return nil, err
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, err
+	}
+	relative, err := filepath.Rel(checkoutRoot, resolved)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("manifest path escapes the checkout")
+	}
+	files := []string{}
+	err = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("manifest symlinks are not supported: %s", path)
+		}
+		if !entry.IsDir() {
+			switch strings.ToLower(filepath.Ext(path)) {
+			case ".yaml", ".yml", ".json":
+				files = append(files, path)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(files)
+	if len(files) == 0 {
+		return nil, fmt.Errorf("no YAML or JSON manifests found in %s", p.Path)
+	}
+	objects := []object{}
+	seen := map[string]bool{}
+	for _, file := range files {
+		info, err := os.Stat(file)
+		if err != nil {
+			return nil, err
+		}
+		if info.Size() > 1<<20 {
+			return nil, fmt.Errorf("manifest exceeds 1 MiB: %s", file)
+		}
+		text, err := runner.Run(ctx, "", nil, "kubectl", "-n", p.Namespace, "create", "--dry-run=client", "--validate=false", "-f", file, "-o", "json")
+		if err != nil {
+			return nil, err
+		}
+		var parsed object
+		if err := json.Unmarshal([]byte(text), &parsed); err != nil {
+			return nil, err
+		}
+		batch := []object{parsed}
+		if parsed["kind"] == "List" {
+			batch = nil
+			items, ok := parsed["items"].([]any)
+			if !ok {
+				return nil, fmt.Errorf("invalid manifest List")
+			}
+			for _, item := range items {
+				value, ok := item.(map[string]any)
+				if !ok {
+					return nil, fmt.Errorf("invalid manifest List item")
+				}
+				batch = append(batch, value)
+			}
+		}
+		for _, value := range batch {
+			resource, err := validateObject(value, p)
+			if err != nil {
+				return nil, err
+			}
+			key := resource.Kind + "/" + resource.Name
+			if seen[key] {
+				return nil, fmt.Errorf("duplicate resource: %s", key)
+			}
+			seen[key] = true
+			objects = append(objects, value)
+		}
+	}
+	if len(objects) == 0 {
+		return nil, fmt.Errorf("manifest list is empty")
+	}
+	return objects, nil
+}
+
+func validateObject(value object, p Project) (Resource, error) {
+	kind, _ := value["kind"].(string)
+	version, _ := value["apiVersion"].(string)
+	allowed := map[string]string{"Deployment": "apps/v1", "Service": "v1", "ConfigMap": "v1"}
+	if expected, ok := allowed[kind]; !ok || version != expected {
+		return Resource{}, fmt.Errorf("unsupported resource %s %s; only apps/v1 Deployment, v1 Service and v1 ConfigMap are supported", version, kind)
+	}
+	meta, ok := value["metadata"].(map[string]any)
+	if !ok {
+		return Resource{}, fmt.Errorf("resource metadata is required")
+	}
+	name, _ := meta["name"].(string)
+	namespace, _ := meta["namespace"].(string)
+	if name == "" || meta["generateName"] != nil {
+		return Resource{}, fmt.Errorf("resource must have a stable metadata.name")
+	}
+	if namespace != "" && namespace != p.Namespace {
+		return Resource{}, fmt.Errorf("resource %s/%s targets namespace %s, not %s", kind, name, namespace, p.Namespace)
+	}
+	meta["namespace"] = p.Namespace
+	labels, ok := meta["labels"].(map[string]any)
+	if !ok {
+		labels = map[string]any{}
+		meta["labels"] = labels
+	}
+	labels["app.kubernetes.io/managed-by"] = "gitlane"
+	labels["gitlane.io/project"] = p.ID
+	if kind == "Service" {
+		spec, _ := value["spec"].(map[string]any)
+		if spec["type"] != nil && spec["type"] != "ClusterIP" {
+			return Resource{}, fmt.Errorf("only ClusterIP Services are supported")
+		}
+	}
+	return Resource{Kind: kind, Name: name, Namespace: p.Namespace, Action: "apply"}, nil
+}
+
+func applyObjects(ctx context.Context, runner Runner, p Project, objects []object, dryRun bool, log func(string) error) error {
+	// Preflight the whole batch before the first persistent mutation.
+	for _, value := range objects {
+		content, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		text, err := runner.Run(ctx, "", content, "kubectl", "-n", p.Namespace, "apply", "--server-side", "--field-manager=gitlane", "--dry-run=server", "-f", "-")
+		if logErr := log(text); logErr != nil {
+			return logErr
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if dryRun {
+		return nil
+	}
+	for _, value := range objects {
+		content, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		text, err := runner.Run(ctx, "", content, "kubectl", "-n", p.Namespace, "apply", "--server-side", "--field-manager=gitlane", "-f", "-")
+		if logErr := log(text); logErr != nil {
+			return logErr
+		}
+		if err != nil {
+			return fmt.Errorf("apply failed; earlier resources may already be applied: %w", err)
+		}
+	}
+	for _, value := range objects {
+		if value["kind"] == "Deployment" {
+			meta := value["metadata"].(map[string]any)
+			text, err := runner.Run(ctx, "", nil, "kubectl", "-n", p.Namespace, "rollout", "status", "deployment/"+meta["name"].(string), "--timeout=120s")
+			if logErr := log(text); logErr != nil {
+				return logErr
+			}
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
